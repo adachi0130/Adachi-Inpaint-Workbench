@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.2.0 · 2026-12-07
+
+- Reuse comparison images by content instead of by generation. Each preview descriptor carries a digest of its PNG bytes, and a shared LRU cache keyed by that digest keeps downloaded blobs and decoded bitmaps. A new round now fetches and decodes only the half that changed; returning to an earlier result costs no request at all. The cache is bounded (96 MiB, 12 entries) and reference-counted so a view never loses a bitmap it is showing.
+- Adopt results in Mask mode through the server instead of the browser. The preview bytes already exist in memory, so a new `/adachi-inpaint/compare/materialize` route writes them straight into the ComfyUI input directory and returns only the filename. This removes one download, one re-upload and one extra decode per adoption. Crop & Blend keeps the byte-carrying path because it needs the pixels to build and verify its layer file.
+- Upload with a plain `FormData` request. Streaming request bodies require HTTP/2, which the ComfyUI server does not serve over plain HTTP, so the previous attempt failed for every upload.
+- Bump the asset cache versions for the changed frontend modules.
+
 ## 2.1.2 · 2026-11-15
 
 - Upload source images and adopted results through ComfyUI's authenticated frontend API instead of a raw XMLHttpRequest. Browsers that support streaming request bodies still report the bytes actually sent; other browsers show an indeterminate indicator. Authentication fallback, inactivity timeouts and cancellation behave as before, and a transfer that already sent bytes is never retried as a duplicate upload.

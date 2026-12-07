@@ -75,10 +75,46 @@ def register_workspace_routes(server):
         return
     from aiohttp import web
     import execution
+    from pathlib import Path
+    import re
+    import uuid
+    import folder_paths
+    # Loaded as a package by ComfyUI, or as a plain module by the tests.
+    try:
+        from .preview_store import PREVIEWS
+    except ImportError:
+        from preview_store import PREVIEWS
 
     @server.routes.get("/adachi-inpaint/workspace/capabilities")
     async def capabilities(request):
         return web.json_response({"api_version": 1, "can_validate": True})
+
+    @server.routes.post("/adachi-inpaint/compare/materialize")
+    async def materialize(request):
+        """Persist a retained comparison preview as a real ComfyUI input file.
+
+        Adopting a result then costs no browser round trip: the server already
+        holds the finished PNG bytes and only returns its filename.
+        """
+        try:
+            payload = await request.json()
+        except Exception:
+            return web.json_response({"error": "Invalid JSON body."}, status=400)
+        if not isinstance(payload, dict):
+            return web.json_response({"error": "Invalid request body."}, status=400)
+        # The key is a token minted by PreviewStore; never accept a path here.
+        match = re.fullmatch(r"([A-Za-z0-9_-]{32})\.png", str(payload.get("name", "")))
+        if not match:
+            return web.json_response({"error": "Invalid preview name."}, status=400)
+        subfolder = "adachi-inpaint-layers" if payload.get("layers") else "adachi-inpaint"
+        try:
+            directory = Path(folder_paths.get_input_directory()).resolve() / subfolder
+            written = PREVIEWS.materialize(match.group(1), directory, f"adopted-{uuid.uuid4().hex}.png")
+        except OSError as exc:
+            return web.json_response({"error": f"Could not save the preview: {exc}"}, status=500)
+        if written is None:
+            return web.json_response({"error": "The comparison preview expired; run the workflow again."}, status=410)
+        return web.json_response({"name": written.name, "subfolder": subfolder})
 
     async def handle(request, submit):
         try:

@@ -1,5 +1,13 @@
 # Verification record
 
+## 2.2.0 · 2026-12-07
+
+- All 75 Python regression tests and all 28 JavaScript suites pass; every frontend module passes syntax checking.
+- A real ComfyUI 0.19.3 instance (Python 3.12, torch 2.8.0+cu129) executed the comparison node through `/prompt`. Two consecutive rounds with an unchanged source produced the same 64-bit content digest for the original and different filenames, showing the digest identifies content while the filename identifies a batch. Two rounds that actually changed upstream pixels produced different result digests, confirming the digest tracks real changes.
+- The materialize route was exercised against that instance: the file written under `input/adachi-inpaint/` was byte-identical to the served in-memory preview (359,579 bytes, valid PNG signature), the `layers` flag used `input/adachi-inpaint-layers/`, a traversal name returned 400, a malformed name returned 400, and an unknown key returned 410.
+- Browser-level verification in ZCode's in-app browser: the deployed upload module uploaded a canvas-generated PNG through ComfyUI's own `fetchApi` and the server wrote it to `input/adachi-inpaint/`. The adoption path was exercised up to materialize and view fetch; a full click-through of Adopt was confirmed working by the user.
+- Not covered: model generation on a real checkpoint for this release, and the visual comparison cache under sustained multi-batch use.
+
 ## 2.1.2 · 2026-11-15
 
 - All 71 Python regression tests and all 26 JavaScript test files pass locally on Python 3.13 / Node 22; every frontend module passes syntax checking. The upload transport tests now exercise the authenticated fetch channel: streaming byte progress, multi-user header, authentication fallback, server errors, inactivity timeout, external cancellation, slow advancing uploads and the fallback deadline.

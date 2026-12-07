@@ -49,3 +49,19 @@ export async function readPreview(fetchApi, path, {signal, onProgress, idleMs=30
         throw error;
     } finally {clearTimeout(timer);signal?.removeEventListener('abort',abort);controller.abort();}
 }
+
+
+// Ask the server to persist a retained comparison preview as an input file.
+// The response carries only its filename; no image bytes cross the network.
+export async function materializePreview(api, descriptor, {signal}={}) {
+    const response=await api.fetchApi("/adachi-inpaint/compare/materialize",{
+        method:"POST", headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({name:descriptor?.filename||""}), signal});
+    if(response.status===410) {
+        throw Object.assign(new Error("Result preview expired; run the workflow again"),{status:410});
+    }
+    if(!response.ok) throw new Error(`Saving the result failed (${response.status})`);
+    const saved=await response.json();
+    if(typeof saved?.name!=="string" || !saved.name) throw new Error("Saving the result failed");
+    return saved;
+}

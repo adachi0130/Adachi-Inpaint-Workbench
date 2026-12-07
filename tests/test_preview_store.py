@@ -69,6 +69,46 @@ class PreviewStoreTests(unittest.TestCase):
         restored = store.put_batch([b"aaa", b"bbb"], "node")
         self.assertEqual(store.get(key(restored[0])), b"aaa")
 
+    def test_descriptors_carry_a_content_digest_that_survives_new_batches(self):
+        import hashlib
+        store = PreviewStore(1024 * 1024)
+        first = store.put_batch([b"same-bytes", b"result-one"], "node")
+        second = store.put_batch([b"same-bytes", b"result-two"], "node")
+        # Filenames are minted per batch, so only the digest identifies content.
+        self.assertNotEqual(first[0]["filename"], second[0]["filename"])
+        self.assertEqual(first[0]["digest"], second[0]["digest"])
+        self.assertNotEqual(first[1]["digest"], second[1]["digest"])
+        self.assertEqual(first[0]["digest"], hashlib.sha256(b"same-bytes").hexdigest()[:32])
+
+    def test_materialize_writes_bytes_only_for_retained_keys(self):
+        import tempfile
+        from pathlib import Path
+        store = PreviewStore(1024 * 1024)
+        descriptors = store.put_batch([b"png-bytes"], "node")
+        key = descriptors[0]["filename"][:-4]
+        with tempfile.TemporaryDirectory() as root:
+            directory = Path(root) / "adachi-inpaint"
+            written = store.materialize(key, directory, "adopted-1.png")
+            self.assertEqual(written.read_bytes(), b"png-bytes")
+            self.assertEqual(written.name, "adopted-1.png")
+            self.assertEqual(list(directory.iterdir()), [written], "no partial file is left behind")
+        self.assertIsNone(store.materialize("missing-key", Path("."), "x.png"))
+
+    def test_materialize_requires_a_retained_preview(self):
+        store = PreviewStore(3)
+        descriptors = store.put_batch([b"aaa"], "node")
+        key = descriptors[0]["filename"][:-4]
+        store.put_batch([b"bbb"], "node")  # 3 + 3 bytes exceeds the 3-byte limit
+        self.assertIsNone(store.get(key), "the evicted preview is gone")
+        self.assertIsNone(store.materialize(key, __import__("pathlib").Path("."), "x.png"))
+
+    def test_oversized_message_names_the_actual_limit(self):
+        # A caller-supplied limit must be reported, not the 512 MiB default.
+        limit = 2 * 1024 * 1024
+        store = PreviewStore(limit)
+        with self.assertRaisesRegex(ValueError, r"2 MiB in-memory preview limit"):
+            store.put_batch([b"x" * (limit + 1)], "node")
+
 
 if __name__ == "__main__":
     unittest.main()

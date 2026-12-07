@@ -4,12 +4,12 @@ import { InlineMaskEditor } from "./editor.js?v=2.1.0";
 import { installInpaintWorkbench } from "./inpaint_node.js?v=toolbar-layout-20261112";
 import { bindWidgetToNodeWidth, createWidgetHost } from "./widget_layout.js?v=stable-host-20261112";
 import { routeWheelOutsideImage } from "./wheel_routing.js";
-import { InlineCropController } from "./inline_crop.js?v=2.1.2";
+import { InlineCropController } from "./inline_crop.js?v=2.1.3";
 import { canStoreDraft, prepareInlineDraft, syncInlineWidgets } from "./draft_guard.js?v=2.1.0";
 import { T } from "./i18n.js";
 import { removeLegacyFeedback } from "./legacy_feedback.js?v=0.6.4";
-import { uploadImageWithProgress } from "./upload_transport.js?v=2.1.2";
-import { ColorPaint } from "./color_paint.js?v=2.1.2";
+import { uploadImageWithProgress } from "./upload_transport.js?v=2.1.3";
+import { ColorPaint } from "./color_paint.js?v=2.1.3";
 import { createPaintDraftProtection } from "./paint_draft.js";
 
 const styleId = "adachi-inpaint-style";
@@ -166,6 +166,34 @@ app.registerExtension({
                     if (preserveMask && !kept) editor.notice(T("The new image has a different size, so the mask was reset"));
                     markChanged();
                 },
+                // A server-persisted descriptor skips the upload round trip:
+                // the returned file already lives in the input directory.
+                async adoptDescriptor(descriptor, {preserveMask = true, signal} = {}) {
+                    const name = descriptor.subfolder ? `${descriptor.subfolder}/${descriptor.filename}` : descriptor.filename;
+                    if (typeof name !== "string" || !name) throw new Error(T("Upload failed"));
+                    if (preserveMask && editor.image && !editor.ready) throw new Error(T("Wait for the current image to finish loading"));
+                    const version = ++uploadVersion;
+                    signal?.throwIfAborted();
+                    restoring = false;
+                    crop?.activate("mask");
+                    let kept = false;
+                    if (preserveMask && editor.ready) {
+                        kept = await editor.replaceSource(imageUrl(name), descriptor.filename, {retry:true, signal});
+                        if (version !== uploadVersion || editor.destroyed) return;
+                        // A different-sized source cannot reuse the mask; load it
+                        // as a fresh image before clearing the old state.
+                        if (!kept) await editor.setImage(imageUrl(name), "", descriptor.filename, {retry:true, signal});
+                    } else await editor.setImage(imageUrl(name), "", descriptor.filename, {retry:true, signal});
+                    if (version !== uploadVersion || editor.destroyed) return;
+                    node.adachiColorPaint?.clear();
+                    imageWidget.value = name;
+                    maskWidget.value = kept ? editor.flush() : "";
+                    sourceWidget.value = editor.embed.checked ? editor.sourceData() : "";
+                    crop?.reset();
+                    await beforeModeChange();
+                    if (preserveMask && !kept) editor.notice(T("The new image has a different size, so the mask was reset"));
+                    markChanged();
+                },
                 onEmbed(enabled) {
                     if (sourceWidget) sourceWidget.value = enabled ? editor.sourceData() : "";
                     const recovery = enabled ? beforeModeChange() : null;
@@ -209,8 +237,13 @@ app.registerExtension({
             const stopWheelRouting = routeWheelOutsideImage(editor.root, editor.canvas, () => editor.ready);
             node.adachiUseResult = async (file, origin, options={}) => {
                 if (editor.destroyed) throw new Error(T("The inline mask node was removed"));
+                // Crop & Blend needs the actual bytes: it writes a layer file and
+                // validates the region size before merging.
                 if (crop.mode === "crop") return node.adachiAdoptCrop(file, origin, options);
-                await editor.options.onUpload(file, { preserveMask: true, signal:options.signal, onProgress:options.onProgress });
+                // Mask mode: a server-persisted descriptor adopts in place, with
+                // no download, upload or re-read through the browser.
+                if (options.adopted) await editor.options.adoptDescriptor(file, {preserveMask:true, signal:options.signal});
+                else await editor.options.onUpload(file, { preserveMask: true, signal:options.signal, onProgress:options.onProgress });
                 editor.view = "overlay"; editor.updateButtons(); editor.schedule();
                 editor.status(T("Adopted the result as the new source image; the mask and undo history were preserved"));
             };

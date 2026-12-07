@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-only
  * Original hover-comparison UI. */
 import { T } from "./i18n.js";
-import {loadPreviewPair} from './preview_images.js';
+import {loadPreviewPair, decodePreview} from './preview_images.js';
+import {IMAGE_CACHE} from './image_cache.js';
 import {CompareViewport} from './compare_viewport.js';
 const element = (tag, className, text) => {
     const node = document.createElement(tag);
@@ -18,6 +19,8 @@ export class ImageCompareView {
         this.split = .5;
         this.version = 0; this.ready = false;
         this.viewport = new CompareViewport();this.workspaceZoom=false;this.displayMode='compare';
+        this.cache = IMAGE_CACHE;
+        this.pinned = [];
         this.dimensionsLabel = element("span", "dd-dimensions");
         const toolbar = element("div", "dd-row dd-compare-toolbar");
         toolbar.append(element("span", "dd-compare-label", T("Result")));
@@ -151,6 +154,10 @@ export class ImageCompareView {
     async loadSelected({background=false}={}) {
         if(this.destroyed)return;
         clearTimeout(this.retryTimer);this.loadController?.abort();
+        // Drop the previous presentation's pins before loading the next pair;
+        // otherwise every visited result would stay resident forever.
+        for(const digest of this.pinned)this.cache.unpin(digest);
+        this.pinned=[];
         const version=++this.version,controller=this.loadController=new AbortController();
         this.reloadButton.disabled=false;this.loadingActive=true;
         this.ready=false;this.updateButton();this.schedule();
@@ -158,16 +165,28 @@ export class ImageCompareView {
         const repetitions=this.results.length/this.originals.length;
         const original=this.originals[Math.min(this.originals.length-1,Math.floor(this.index/repetitions))];
         const current=()=>version===this.version && !this.destroyed && !controller.signal.aborted;
+        const refs=[original,this.results[this.index]];
+        const digests=refs.map(ref=>ref?.digest||null);
+        // Reuse whatever the shared cache already holds. A byte-identical image
+        // repeated from an earlier round costs no request and no decode.
+        const resolved=digests.map(digest=>digest?this.cache.get(digest):null);
         const blobKey=JSON.stringify([original,this.results[this.index]]);
         if(this.blobKey!==blobKey){this.blobKey=blobKey;this.pendingBlobs=[null,null];}
-        const blobs=this.pendingBlobs||[null,null];
+        const blobs=this.pendingBlobs||(this.pendingBlobs=[null,null]);
+        resolved.forEach((entry,index)=>{if(entry?.blob)blobs[index]=entry.blob;});
+        if(resolved.every(entry=>entry?.image)) {
+            digests.forEach(digest=>this.cache.pin(digest));
+            this.presentPair(resolved[0].image,resolved[1].image);
+            this.loadingActive=false;this.progressBox.hidden=true;
+            return;
+        }
         try {
             let images;
             for(let attempt=0;attempt<3;attempt++) {
                 const states=blobs.map(blob=>({loaded:blob?.size||0,total:blob?.size||0,complete:!!blob}));
                 this.loading(attempt?T("Retrying comparison images")+` (${attempt+1}/3)`:T("Loading comparison images"),states);
                 try {
-                    images=await loadPreviewPair([original,this.results[this.index]],{loadPreview:(...args)=>this.options.loadPreview(...args),cached:blobs,signal:controller.signal,
+                    images=await loadPreviewPair(refs,{loadPreview:(...args)=>this.options.loadPreview(...args),cached:blobs,resolved,signal:controller.signal,
                         onProgress:(i,state)=>{states[i]=state;if(current())this.loading(T("Loading comparison images"),states);},
                         onDecoding:()=>{if(current() && states.every(s=>s.complete))this.loading(T("Decoding comparison images…"));}});
                     break;
@@ -177,13 +196,23 @@ export class ImageCompareView {
                     await new Promise(resolve=>{const done=()=>{clearTimeout(timer);controller.signal.removeEventListener('abort',done);resolve();};const timer=setTimeout(done,1000*(attempt+1));controller.signal.addEventListener('abort',done,{once:true});});
                 }
             }
-            if(!current()){for(const item of images||[])URL.revokeObjectURL(item.url);return;}
-            if(this.before && (this.before.width!==images[0].image.width || this.before.height!==images[0].image.height))this.viewport.fit();
-            for(const url of this.previewUrls||[])URL.revokeObjectURL(url);
-            this.previewUrls=images.map(item=>item.url);this.before=images[0].image;this.after=images[1].image;
-            this.ready=true;this.pendingBlobs=null;this.retryCount=0;this.empty.hidden=true;this.progressBox.hidden=true;
-            this.dimensionsLabel.textContent=`${this.before.width} × ${this.before.height}`;
-            this.status("");this.updateButton();this.schedule();
+            if(!current()){for(const item of images||[])if(!item.borrowed)URL.revokeObjectURL(item.url);return;}
+            // Retain newly decoded halves under their content digest and borrow
+            // the ones the cache already owned. Only URLs this pair created are
+            // released when it is replaced.
+            const owned=[],pinned=[];
+            images.forEach((item,index)=>{
+                if(item.borrowed){if(digests[index])pinned.push(digests[index]);return;}
+                const entry=digests[index]?this.cache.set(digests[index],{blob:blobs[index],image:item.image,url:item.url}):null;
+                if(entry){pinned.push(digests[index]);}
+                else owned.push(item.url);
+            });
+            for(const url of this.previewUrls||[])if(!owned.includes(url))URL.revokeObjectURL(url);
+            for(const digest of pinned)this.cache.pin(digest);
+            this.previewUrls=owned;
+            this.pinned=pinned;
+            this.presentPair(images[0].image,images[1].image);
+            this.pendingBlobs=null;this.retryCount=0;
         } catch(error) {
             if(!current())return;
             this.progressBox.title=error.message;
@@ -193,6 +222,16 @@ export class ImageCompareView {
             this.loading(T("Waiting to retry comparison images")+` · ${seconds}s`);
             this.retryTimer=setTimeout(()=>this.loadSelected({background:true}),seconds*1000);
         } finally {if(version===this.version)this.loadingActive=false;}
+    }
+
+    // Present a pair without reallocating when a half did not change: the same
+    // bitmap can be drawn under a different split, zoom or display mode.
+    presentPair(before,after) {
+        if(this.before && before && (this.before.width!==before.width || this.before.height!==before.height))this.viewport.fit();
+        this.before=before;this.after=after;
+        this.ready=true;this.empty.hidden=true;this.progressBox.hidden=true;
+        this.dimensionsLabel.textContent=`${before.width} × ${before.height}`;
+        this.status("");this.updateButton();this.schedule();
     }
 
     async adopt() {
@@ -296,6 +335,9 @@ export class ImageCompareView {
         this.destroyed = true; ++this.version; clearTimeout(this.retryTimer);this.loadController?.abort();
         this.downloadController?.abort();this.adoptController?.abort();
         window.removeEventListener("online",this.retryOnOnline);for(const url of this.previewUrls||[])URL.revokeObjectURL(url);
+        // Return the cache pins this view held so eviction can reclaim them.
+        for(const digest of this.pinned||[])this.cache.unpin(digest);
+        this.pinned=[];this.previewUrls=[];
         cancelAnimationFrame(this.frame); this.observer.disconnect();
         this.pendingBlobs=null;this.before = this.after = null; this.canvas.width = this.canvas.height = 0; this.root.remove();
     }

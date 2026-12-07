@@ -20,13 +20,18 @@ export async function decodePreview(blob, signal, {ImageClass=globalThis.Image, 
     finally {clearTimeout(timer);signal?.removeEventListener('abort',abort);}
 }
 
-export async function loadPreviewPair(refs,{loadPreview,cached,signal,onProgress,onDecoding,decode=decodePreview,revoke=url=>URL.revokeObjectURL(url)}) {
+export async function loadPreviewPair(refs,{loadPreview,cached,signal,onProgress,onDecoding,decode=decodePreview,revoke=url=>URL.revokeObjectURL(url),resolved=[]}) {
     signal.throwIfAborted();
     const pair=new AbortController(),abort=()=>pair.abort();
     signal.addEventListener('abort',abort,{once:true});
     let failure;
     try {
         const results=await Promise.allSettled(refs.map(async(ref,index)=>{
+            // A half already decoded under the same content digest is reused as
+            // is: no request, no decode, and its object URL stays owned by the
+            // cache rather than this pair.
+            const ready=resolved[index];
+            if(ready?.image)return {image:ready.image,url:ready.url,borrowed:true};
             try {
                 const blob=cached[index]||await loadPreview(ref,{signal:pair.signal,onProgress:state=>{if(!pair.signal.aborted)onProgress?.(index,state);}});
                 pair.signal.throwIfAborted();cached[index]=blob;
@@ -36,7 +41,8 @@ export async function loadPreviewPair(refs,{loadPreview,cached,signal,onProgress
             } catch(error) {failure??=error;pair.abort();throw error;}
         }));
         if(failure || signal.aborted) {
-            for(const result of results)if(result.status==='fulfilled')revoke(result.value.url);
+            // Never release a URL the cache still owns.
+            for(const result of results)if(result.status==='fulfilled' && !result.value.borrowed)revoke(result.value.url);
             signal.throwIfAborted();throw failure;
         }
         return results.map(result=>result.value);

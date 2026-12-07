@@ -34,7 +34,7 @@ class PreviewStore:
             raise ValueError("The comparison batch must contain nonempty images.")
         total = sum(len(image) for image in images)
         if total > self.limit:
-            raise ValueError("The comparison batch exceeds the 512 MiB in-memory preview limit. Reduce the batch size.")
+            raise ValueError(f"The comparison batch exceeds the {self.limit // (1024 * 1024)} MiB in-memory preview limit. Reduce the batch size.")
         digest = hashlib.sha256()
         for image in images:
             digest.update(len(image).to_bytes(8, "big")); digest.update(image)
@@ -62,7 +62,15 @@ class PreviewStore:
                 self.epoch += 1
             group_id = secrets.token_urlsafe(24)
             keys = [secrets.token_urlsafe(24) for _ in images]
-            descriptors = [{"type": "adachi_memory", "subfolder": "", "filename": key + ".png"} for key in keys]
+            # Each descriptor carries the content digest of its own PNG bytes.
+            # Descriptors get a fresh filename on every batch, so the browser
+            # cannot recognise a repeated image by name; the digest lets it
+            # reuse a downloaded blob and its decoded bitmap across rounds.
+            descriptors = [
+                {"type": "adachi_memory", "subfolder": "", "filename": key + ".png",
+                 "digest": hashlib.sha256(image).hexdigest()[:32]}
+                for key, image in zip(keys, images)
+            ]
             self.groups[group_id] = {"owner": owner, "size": total, "keys": keys, "signature": signature, "descriptors": descriptors}
             for key, image in zip(keys, images):
                 self.keys[key] = (group_id, image)
@@ -77,6 +85,23 @@ class PreviewStore:
                 return None
             self.groups.move_to_end(found[0])
             return found[1]
+
+    def materialize(self, key, directory, name):
+        """Write one retained preview into an input subdirectory.
+
+        The bytes are already the finished PNG, so adopting a result no longer
+        needs the browser to download it, re-upload it and read it back. Only a
+        server-generated filename is used; the caller never supplies a path.
+        """
+        data = self.get(key)
+        if data is None:
+            return None
+        directory.mkdir(parents=True, exist_ok=True)
+        target = directory / name
+        temporary = target.with_suffix(target.suffix + ".part")
+        temporary.write_bytes(data)
+        temporary.replace(target)
+        return target
 
 
 PREVIEWS = PreviewStore()

@@ -1,7 +1,7 @@
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
-import { ImageCompareView } from "./compare.js?v=toolbar-layout-20261112";
-import { readPreview } from "./preview_transport.js";
+import { ImageCompareView } from "./compare.js?v=2.1.3";
+import { readPreview, materializePreview } from "./preview_transport.js";
 import { installComparisonRecovery } from "./result_recovery.js";
 import {executionId,executionNode,graphNodeEntries} from "./workspace_flow.js";
 import {upstreamNodes} from "./workbench_analysis.js";
@@ -50,12 +50,25 @@ app.registerExtension({
                 async onAdopt(id, image, options={}) {
                     const graph=app.rootGraph||app.graph,target = executionNode(graph,id);
                     if (!target?.adachiUseResult) throw new Error(T("No inline mask node is available to receive the result"));
-                    options.onProgress?.({phase:'download'});
-                    const blob = await readPreview((...args)=>api.fetchApi(...args),viewPath(image),{...options,onProgress:p=>options.onProgress?.({phase:'download',...p}),maxBytes:64*1024*1024});
                     options.signal?.throwIfAborted();
-                    if(graph!==(app.rootGraph||app.graph)||target!==executionNode(graph,id))throw Error(T("The workflow changed; check connections again"));
-                    if (blob.size > 64 * 1024 * 1024) throw new Error(T("Result image exceeds 64 MiB; downscale it first"));
-                    await target.adachiUseResult(new File([blob], `adachi-result-${Date.now()}.png`, { type: "image/png" }), image.adachi_origin, options);
+                    // Crop & Blend needs the real bytes for its layer file and
+                    // region-size check, so it keeps the download-and-upload path.
+                    // Mask mode adopts a server-persisted preview with no transfer:
+                    // the bytes already exist on disk after materializing.
+                    const cropMode = target.adachiCrop?.mode === "crop";
+                    if (cropMode) {
+                        options.onProgress?.({phase:'download'});
+                        const blob = await readPreview((...args)=>api.fetchApi(...args),viewPath(image),{...options,onProgress:p=>options.onProgress?.({phase:'download',...p}),maxBytes:64*1024*1024});
+                        options.signal?.throwIfAborted();
+                        if(graph!==(app.rootGraph||app.graph)||target!==executionNode(graph,id))throw Error(T("The workflow changed; check connections again"));
+                        if (blob.size > 64 * 1024 * 1024) throw new Error(T("Result image exceeds 64 MiB; downscale it first"));
+                        await target.adachiUseResult(new File([blob], `adachi-result-${Date.now()}.png`, { type: "image/png" }), image.adachi_origin, options);
+                    } else {
+                        const materialized = await materializePreview(api, image, {signal: options.signal});
+                        options.signal?.throwIfAborted();
+                        if(graph!==(app.rootGraph||app.graph)||target!==executionNode(graph,id))throw Error(T("The workflow changed; check connections again"));
+                        await target.adachiUseResult({filename: materialized.name, subfolder: materialized.subfolder || "", type: "input"}, image.adachi_origin, {adopted:true, ...options});
+                    }
                     // Adoption starts a new round. Keep the accepted image visible
                     // as 1/1, then replace it with the next round's first outputs.
                     const data = { originals: [image], results: [image] };
