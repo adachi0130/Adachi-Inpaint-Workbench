@@ -1,5 +1,12 @@
 # Verification record
 
+## 2.2.1 · 2026-12-25
+
+- All 75 Python regression tests and all 30 JavaScript suites pass; every frontend module passes syntax checking. New suites cover the stalled-decode watchdog and the working reload button.
+- Recovery tests cover interrupted tasks recorded as `status_str='error'` with `completed: false`, tasks missing from both history and queue (settle with a vanished flag), a failed queue read (never treated as an empty queue), a task that finishes between the history and queue reads (delivered, not reported lost), and a task still present in the queue (stays pending).
+- Cache tests cover a forced reload bypassing the content cache, an identical original/result pair fetched and decoded once and sharing one cached bitmap, another view's pinned bitmap surviving a reload, and the reload of an identical pair.
+- Not re-tested: an actual browser session for this release (the local ComfyUI instance was not running), and a live end-to-end run of the debugger scenarios that reproduce the stall. Reproducing those requires a stalled decode or an interrupted task on a running server.
+
 ## 2.2.0 · 2026-12-07
 
 - All 75 Python regression tests and all 28 JavaScript suites pass; every frontend module passes syntax checking.

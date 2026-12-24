@@ -25,6 +25,9 @@ export async function loadPreviewPair(refs,{loadPreview,cached,signal,onProgress
     const pair=new AbortController(),abort=()=>pair.abort();
     signal.addEventListener('abort',abort,{once:true});
     let failure;
+    // Both halves can carry the same content digest (adopting a result makes
+    // the original equal to the result). Share one request and one decode.
+    const running=new Map();
     try {
         const results=await Promise.allSettled(refs.map(async(ref,index)=>{
             // A half already decoded under the same content digest is reused as
@@ -32,13 +35,22 @@ export async function loadPreviewPair(refs,{loadPreview,cached,signal,onProgress
             // cache rather than this pair.
             const ready=resolved[index];
             if(ready?.image)return {image:ready.image,url:ready.url,borrowed:true};
-            try {
-                const blob=cached[index]||await loadPreview(ref,{signal:pair.signal,onProgress:state=>{if(!pair.signal.aborted)onProgress?.(index,state);}});
-                pair.signal.throwIfAborted();cached[index]=blob;
-                onDecoding?.();
-                try {return await decode(blob,pair.signal);}
-                catch(error){if(error.name!=='AbortError')cached[index]=null;throw error;}
-            } catch(error) {failure??=error;pair.abort();throw error;}
+            const digest=ref?.digest;
+            if(digest && running.has(digest)) {
+                const shared=await running.get(digest);
+                return {image:shared.image,url:shared.url,borrowed:true};
+            }
+            const task=(async()=>{
+                try {
+                    const blob=cached[index]||await loadPreview(ref,{signal:pair.signal,onProgress:state=>{if(!pair.signal.aborted)onProgress?.(index,state);}});
+                    pair.signal.throwIfAborted();cached[index]=blob;
+                    onDecoding?.();
+                    try {return await decode(blob,pair.signal);}
+                    catch(error){if(error.name!=='AbortError')cached[index]=null;throw error;}
+                } catch(error) {failure??=error;pair.abort();throw error;}
+            })();
+            if(digest)running.set(digest,task);
+            return task;
         }));
         if(failure || signal.aborted) {
             // Never release a URL the cache still owns.

@@ -142,6 +142,8 @@ const ZH = {
   "Comparison image loading progress": "对比图片加载进度",
   "Waiting for the generated image…": "等待生成结果，完成后自动找回…",
   "Generation failed; check the ComfyUI task history": "生成失败，请查看 ComfyUI 任务历史",
+  "Generation stopped before a result was produced; run the workflow again": "生成已停止，未产生结果；请重新运行工作流",
+  "The generation task is no longer in the ComfyUI queue or history; run the workflow again": "生成任务已不在 ComfyUI 队列或历史中；请重新运行工作流",
   "Loading comparison images": "正在加载对比图片",
   "Retrying comparison images": "正在重试对比图片",
   "Decoding comparison images…": "下载完成，正在解码图片…",

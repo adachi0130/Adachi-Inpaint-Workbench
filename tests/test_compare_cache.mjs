@@ -92,3 +92,36 @@ view.pinned = [];
 assert.deepEqual(view.pinned, [], "destroying the view returns its cache pins");
 
 console.log("Compare cache: second round refetches only the changed image, revisits are free, pins are released on destroy");
+
+// Adopting a result makes original and result the same image, so both halves
+// share one digest. The cache must keep one bitmap and the view must present it
+// on both sides without replacing or leaking the entry.
+{
+    const cache = new ImageCache({ budget: 8 * 1024 * 1024, revoke: () => {} });
+    const { view, fetched } = makeView(cache);
+    const same = ref("same-1");
+    fetched.length = 0; decodes = 0;
+    view.originals = [same]; view.results = [same]; view.index = 0;
+    await view.loadSelected();
+    assert.deepEqual(fetched, ["same-1"], "an identical pair is fetched and decoded once");
+    assert.equal(decodes, 1, "an identical pair is decoded once");
+    const entry = cache.get("same-1");
+    assert.ok(entry, "the shared digest is retained once");
+    assert.equal(entry.image, view.before, "the original side shows the retained bitmap");
+    assert.equal(entry.image, view.after, "the result side shares the same retained bitmap");
+    console.log("Compare cache: identical original and result share one cached bitmap");
+}
+
+// Reload must still work when both halves share one digest.
+{
+    const cache = new ImageCache({ budget: 8 * 1024 * 1024, revoke: () => {} });
+    const { view, fetched } = makeView(cache);
+    const same = ref("same-2");
+    view.originals = [same]; view.results = [same]; view.index = 0;
+    await view.loadSelected();
+    fetched.length = 0;
+    await view.reload();
+    assert.deepEqual(fetched, ["same-2"], "reload refetches an identical pair once");
+    assert.ok(cache.get("same-2"), "the reloaded shared bitmap is cached again");
+    console.log("Compare reload: an identical original/result pair reloads both sides");
+}

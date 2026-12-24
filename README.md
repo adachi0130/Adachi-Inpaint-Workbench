@@ -312,6 +312,7 @@ See [verification notes](VERIFICATION.md) for tested configurations and limits, 
 
 | Versions | Highlights and fixes |
 | --- | --- |
+| 2.2.1 | Watchdog for stalled comparison decodes, recovery settles interrupted/missing tasks, and reload really re-fetches. |
 | 2.2.0 | Comparison images are cached by content so only changed halves are downloaded, and Mask-mode adoption writes server-side instead of transferring through the browser. |
 | 2.1.2 | Uploads use ComfyUI's authenticated API channel with streaming byte progress where supported; the preview cache limit is fixed at 512 MiB. |
 | 2.1.1 | Streamlined comparison Fit controls, moved repaint-area choices below Generate, and combined color-paint controls with the lower toolbar. |

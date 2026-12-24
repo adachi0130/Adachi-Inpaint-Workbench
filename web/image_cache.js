@@ -42,6 +42,16 @@ export class ImageCache {
         return this.entries.get(digest) || null;
     }
 
+    // Drop an entry that no view is presenting so a manual reload fetches
+    // fresh bytes instead of reusing a suspicious cached decode. Entries
+    // another view still holds stay; returns whether the entry was dropped.
+    invalidate(digest) {
+        const entry = digest ? this.entries.get(digest) : null;
+        if (!entry || entry.pins) return false;
+        this._drop(digest);
+        return true;
+    }
+
     pin(digest) {
         const entry = digest ? this.entries.get(digest) : null;
         if (entry) entry.pins += 1;

@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.2.1 · 2026-12-25
+
+- Fix comparisons stalling on "Decoding comparison images…" when a decode never settles: each load attempt now has a 45-second watchdog that aborts the attempt, drops the already-downloaded blob and retries. The previous code only bounded download inactivity, so a hung `image.decode()` left the spinner up forever.
+- Fix the comparison node staying blocked after an interrupted, failed or vanished generation. ComfyUI records failures and interrupts as `status_str: 'error'` with `completed: false`; the recovery loop only treated `completed: true` as terminal, so those tasks stayed pending forever, keeping the Adopt button disabled and the waiting box visible. Any history entry without our output now settles, and tasks missing from both history and the queue are reported as vanished (with a re-read of history first so a task finishing during the queue read is not mistaken for lost).
+- Fix the ↻ reload button doing nothing after 2.2.0. It now releases its own cache pins, evicts those entries unless another view still holds them, and re-fetches both halves from the server. An identical original/result pair (the state after adoption) is fetched and decoded once and shares one cached bitmap.
+- Refresh frontend module cache versions.
+
 ## 2.2.0 · 2026-12-07
 
 - Reuse comparison images by content instead of by generation. Each preview descriptor carries a digest of its PNG bytes, and a shared LRU cache keyed by that digest keeps downloaded blobs and decoded bitmaps. A new round now fetches and decodes only the half that changed; returning to an earlier result costs no request at all. The cache is bounded (96 MiB, 12 entries) and reference-counted so a view never loses a bitmap it is showing.

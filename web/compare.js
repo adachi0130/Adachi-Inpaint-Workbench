@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-only
  * Original hover-comparison UI. */
 import { T } from "./i18n.js";
-import {loadPreviewPair, decodePreview} from './preview_images.js';
-import {IMAGE_CACHE} from './image_cache.js';
+import {loadPreviewPair, decodePreview} from './preview_images.js?v=2.2.1';
+import {IMAGE_CACHE} from './image_cache.js?v=2.2.1';
 import {CompareViewport} from './compare_viewport.js';
 const element = (tag, className, text) => {
     const node = document.createElement(tag);
@@ -30,7 +30,7 @@ export class ImageCompareView {
         const spacer = element("span", "dd-spacer"); toolbar.append(spacer);
         this.reloadButton = element("button", "", "↻"); this.reloadButton.type = "button";
         this.reloadButton.title = T("Reload comparison images"); this.reloadButton.setAttribute("aria-label", this.reloadButton.title);
-        this.reloadButton.onclick = async event => { event.preventDefault(); event.stopPropagation(); await this.options.recover?.(); this.loadSelected(); };
+        this.reloadButton.onclick = event => { event.preventDefault(); event.stopPropagation(); this.reload(); };
         toolbar.append(this.reloadButton);
         this.downloadButton = element("button", "", "↓"); this.downloadButton.type = "button";
         this.downloadButton.title = T("Download the latest generated image");
@@ -110,6 +110,21 @@ export class ImageCompareView {
 
     setLatestResult(result) { this.latestResult = result || null; this.updateButton(); }
 
+    // Manual reload: release this view's cache hold, evict its decodes and
+    // re-read both halves from the server. Reusing cached bitmaps here made the
+    // button look like it did nothing after the content cache shipped.
+    async reload() {
+        if (this.destroyed) return;
+        // Remember what this view cached; loadSelected releases its own pins
+        // first, then these entries are dropped unless another view still
+        // pins them. Force the fetch so a suspicious bitmap is re-decoded.
+        const owned = this.pinned.slice();
+        this.pendingBlobs = null; this.blobKey = null;
+        this.retryCount = 0; clearTimeout(this.retryTimer);
+        await this.options.recover?.();
+        if (!this.destroyed) await this.loadSelected({force: true, invalidate: owned});
+    }
+
     async downloadLatest() {
         if (!this.latestResult || this.downloading) return;
         const result = this.latestResult;
@@ -151,12 +166,14 @@ export class ImageCompareView {
         } else this.progressBar.removeAttribute("value");
     }
 
-    async loadSelected({background=false}={}) {
+    async loadSelected({background=false, force=false, invalidate=[]}={}) {
         if(this.destroyed)return;
         clearTimeout(this.retryTimer);this.loadController?.abort();
         // Drop the previous presentation's pins before loading the next pair;
         // otherwise every visited result would stay resident forever.
         for(const digest of this.pinned)this.cache.unpin(digest);
+        // A manual reload then evicts entries that no other view still holds.
+        for(const digest of invalidate)this.cache.invalidate(digest);
         this.pinned=[];
         const version=++this.version,controller=this.loadController=new AbortController();
         this.reloadButton.disabled=false;this.loadingActive=true;
@@ -169,54 +186,92 @@ export class ImageCompareView {
         const digests=refs.map(ref=>ref?.digest||null);
         // Reuse whatever the shared cache already holds. A byte-identical image
         // repeated from an earlier round costs no request and no decode.
-        const resolved=digests.map(digest=>digest?this.cache.get(digest):null);
+        const resolved=force?digests.map(()=>null):digests.map(digest=>digest?this.cache.get(digest):null);
         const blobKey=JSON.stringify([original,this.results[this.index]]);
+        if(force)this.blobKey=null;
         if(this.blobKey!==blobKey){this.blobKey=blobKey;this.pendingBlobs=[null,null];}
         const blobs=this.pendingBlobs||(this.pendingBlobs=[null,null]);
         resolved.forEach((entry,index)=>{if(entry?.blob)blobs[index]=entry.blob;});
         if(resolved.every(entry=>entry?.image)) {
-            digests.forEach(digest=>this.cache.pin(digest));
+            // Presenting cached bitmaps: release object URLs owned by the
+            // previous presentation and record this view's own cache pins.
+            for(const url of this.previewUrls||[])URL.revokeObjectURL(url);
+            this.previewUrls=[];
+            const pinned=[];
+            resolved.forEach((entry,index)=>{
+                if(!digests[index])return;
+                this.cache.pin(digests[index]);pinned.push(digests[index]);
+            });
+            this.pinned=pinned;
             this.presentPair(resolved[0].image,resolved[1].image);
             this.loadingActive=false;this.progressBox.hidden=true;
             return;
         }
         try {
             let images;
+            // A single attempt must never outlive this watchdog. `image.decode()`
+            // and some proxy-wrapped fetch implementations can leave a promise
+            // pending forever; without a ceiling the progress box stayed on
+            // "Decoding comparison images…" for good. The attempt gets its own
+            // controller linked to this load so a timeout only retries the
+            // attempt instead of cancelling the whole load.
             for(let attempt=0;attempt<3;attempt++) {
                 const states=blobs.map(blob=>({loaded:blob?.size||0,total:blob?.size||0,complete:!!blob}));
                 this.loading(attempt?T("Retrying comparison images")+` (${attempt+1}/3)`:T("Loading comparison images"),states);
+                const attemptController=new AbortController(),linkAbort=()=>attemptController.abort();
+                controller.signal.addEventListener('abort',linkAbort,{once:true});
+                let watchdog;
                 try {
-                    images=await loadPreviewPair(refs,{loadPreview:(...args)=>this.options.loadPreview(...args),cached:blobs,resolved,signal:controller.signal,
-                        onProgress:(i,state)=>{states[i]=state;if(current())this.loading(T("Loading comparison images"),states);},
-                        onDecoding:()=>{if(current() && states.every(s=>s.complete))this.loading(T("Decoding comparison images…"));}});
+                    images=await Promise.race([
+                        loadPreviewPair(refs,{loadPreview:(...args)=>this.options.loadPreview(...args),cached:blobs,resolved,signal:attemptController.signal,
+                            onProgress:(i,state)=>{states[i]=state;if(current())this.loading(T("Loading comparison images"),states);},
+                            onDecoding:()=>{if(current() && states.every(s=>s.complete))this.loading(T("Decoding comparison images…"));}}),
+                        new Promise((_,reject)=>{watchdog=setTimeout(()=>{attemptController.abort();reject(new Error('Preview image loading timed out'));},this.attemptTimeoutMs||45000);}),
+                    ]);
                     break;
                 } catch(error) {
                     if(!current())return;
+                    // Every byte was already downloaded, so the stall is in
+                    // decoding this blob: drop it and fetch fresh bytes on the
+                    // next attempt instead of re-decoding a suspect image.
+                    if(/timed out/i.test(error.message||'') && states.every(s=>s.complete)) {
+                        for(let index=0;index<blobs.length;index++)blobs[index]=null;
+                        this.pendingBlobs=null;
+                    }
                     if(attempt===2 || [404,410].includes(error.status))throw error;
                     await new Promise(resolve=>{const done=()=>{clearTimeout(timer);controller.signal.removeEventListener('abort',done);resolve();};const timer=setTimeout(done,1000*(attempt+1));controller.signal.addEventListener('abort',done,{once:true});});
-                }
+                } finally {clearTimeout(watchdog);controller.signal.removeEventListener('abort',linkAbort);}
             }
-            if(!current()){for(const item of images||[])if(!item.borrowed)URL.revokeObjectURL(item.url);return;}
+            if(!current()){
+                // A newer load owns the progress box now; only release URLs.
+                for(const item of images||[])if(!item.borrowed)URL.revokeObjectURL(item.url);
+                return;
+            }
             // Retain newly decoded halves under their content digest and borrow
             // the ones the cache already owned. Only URLs this pair created are
             // released when it is replaced.
-            const owned=[],pinned=[];
+            const owned=[],pinned=new Set();
             images.forEach((item,index)=>{
-                if(item.borrowed){if(digests[index])pinned.push(digests[index]);return;}
-                const entry=digests[index]?this.cache.set(digests[index],{blob:blobs[index],image:item.image,url:item.url}):null;
-                if(entry){pinned.push(digests[index]);}
+                const digest=digests[index];
+                if(item.borrowed){if(digest)pinned.add(digest);return;}
+                // Adopting a result sets original and result to the same image,
+                // so both halves can share one digest. Keep the first decode
+                // and let the second share it instead of replacing the entry.
+                if(digest && pinned.has(digest)){owned.push(item.url);return;}
+                const entry=digest?this.cache.set(digest,{blob:blobs[index],image:item.image,url:item.url}):null;
+                if(entry && entry.image===item.image)pinned.add(digest);
                 else owned.push(item.url);
             });
             for(const url of this.previewUrls||[])if(!owned.includes(url))URL.revokeObjectURL(url);
             for(const digest of pinned)this.cache.pin(digest);
             this.previewUrls=owned;
-            this.pinned=pinned;
+            this.pinned=[...pinned];
             this.presentPair(images[0].image,images[1].image);
             this.pendingBlobs=null;this.retryCount=0;
         } catch(error) {
             if(!current())return;
             this.progressBox.title=error.message;
-            if([404,410].includes(error.status)){this.progressBox.hidden=true;this.pendingBlobs=null;this.status(T("Result preview expired; run the workflow again"),true);return;}
+            if([404,410].includes(error.status)){this.progressBox.hidden=true;this.pendingBlobs=null;this.loadingActive=false;this.status(T("Result preview expired; run the workflow again"),true);return;}
             this.status(T("Image loading failed; retrying automatically. You can also click reload."),true);
             const seconds=Math.min(60,5*2**Math.min(this.retryCount||0,4));this.retryCount=(this.retryCount||0)+1;
             this.loading(T("Waiting to retry comparison images")+` · ${seconds}s`);

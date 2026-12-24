@@ -1,8 +1,8 @@
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
-import { ImageCompareView } from "./compare.js?v=2.1.3";
+import { ImageCompareView } from "./compare.js?v=2.2.1";
 import { readPreview, materializePreview } from "./preview_transport.js";
-import { installComparisonRecovery } from "./result_recovery.js";
+import { installComparisonRecovery } from "./result_recovery.js?v=2.2.1";
 import {executionId,executionNode,graphNodeEntries} from "./workspace_flow.js";
 import {upstreamNodes} from "./workbench_analysis.js";
 import { appendComparison } from "./compare_history.js?v=0.5.8";
